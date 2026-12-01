@@ -51,7 +51,7 @@ async function storeSiteImage(req:NextRequest,{params}:{params:Promise<{kind:str
  const lengthHeader=req.headers.get("content-length");
  if(lengthHeader!==null){
   const length=Number(lengthHeader);
-  if(!/^\\d+$/.test(lengthHeader)||!Number.isSafeInteger(length)||length>SITE_ASSET_MAX_BYTES+1024*1024)return error("Imagen demasiado grande (máximo 8 MB).",413);
+  if(!/^\d+$/.test(lengthHeader)||!Number.isSafeInteger(length)||length>SITE_ASSET_MAX_BYTES+1024*1024)return error("Imagen demasiado grande (máximo 8 MB).",413);
  }
  const mime=(req.headers.get("content-type")||"").split(";")[0].trim().toLowerCase();
  let data:Buffer;

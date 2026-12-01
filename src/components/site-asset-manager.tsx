@@ -33,7 +33,7 @@ export function SiteAssetManager({kind,exists,canEdit}:{kind:Kind;exists:boolean
    try{await readAdminJson(response,"No se pudo cargar la imagen.");}
    catch(cause){
     if(response.status===413)throw new Error("El servidor rechazó el tamaño del archivo (HTTP 413), incluso después de optimizarlo. Revisa el límite de carga de Enhance.");
-    if(response.status===400&&response.headers.get("x-nexus-media-handler")!=="v2"&&!/(?:\\/json|\\+json)(?:;|$)/i.test(response.headers.get("content-type")||""))
+    if(response.status===400&&response.headers.get("x-nexus-media-handler")!=="v2"&&!/(?:\/json|\+json)(?:;|$)/i.test(response.headers.get("content-type")||""))
      throw new Error("El servidor o su protección de solicitudes rechazó la carga (HTTP 400) antes de responder como Nexus. Solicita revisar el registro de Enhance para /api/admin/site-media/"+kind+".");
     throw cause;
    }

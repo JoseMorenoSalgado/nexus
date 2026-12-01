@@ -151,7 +151,7 @@ export async function checkPropertiesInBrowser({app,canonical,db,adminEmail,agen
   ]);
   assert.ok(blockedPut>0,"Proxy rejection simulation must exercise PUT fallback");
   assert.equal(bannerResponse.status(),200,await bannerResponse.text());
-  assert.match(bannerResponse.request().headers()["content-type"],/^image\\/(webp|png|jpeg)$/);
+  assert.match(bannerResponse.request().headers()["content-type"],/^image\/(webp|png|jpeg)$/);
   assert.ok((bannerResponse.request().postDataBuffer()?.length||0)<1024*1024,"Optimized image should fit a 1 MiB proxy limit");
   await page.getByText("Imagen actualizada correctamente.").waitFor();
   await page.unroute(heroRoute);
