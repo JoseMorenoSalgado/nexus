@@ -8,7 +8,28 @@ import {validMutationOrigin} from "@/lib/admin-property-request";
 import {isSiteAssetKind,SITE_ASSET_MAX_BYTES,siteAssetPath,readSiteAsset} from "@/lib/site-assets";
 
 export const runtime="nodejs";
-function error(message:string,status:number){return NextResponse.json({error:message},{status,headers:{"Cache-Control":"no-store"}});}
+const handlerHeaders={"Cache-Control":"no-store","X-Nexus-Media-Handler":"v2"};
+function error(message:string,status:number){return NextResponse.json({error:message},{status,headers:handlerHeaders});}
+const supportedImages=["image/jpeg","image/png","image/webp"];
+/** Read binary uploads with an explicit byte limit even when a reverse proxy sends
+ * chunked requests without Content-Length. Do not buffer unlimited untrusted data.
+ */
+async function readImageBytes(req:NextRequest,limit:number):Promise<Buffer|null>{
+ if(!req.body)return null;
+ const reader=req.body.getReader();
+ const chunks:Buffer[]=[];let total=0;
+ try{
+  for(;;){
+   const {done,value}=await reader.read();
+   if(done)break;
+   if(!value)continue;
+   total+=value.byteLength;
+   if(total>limit){await reader.cancel();return null;}
+   chunks.push(Buffer.from(value));
+  }
+ }catch{return null;}
+ return Buffer.concat(chunks,total);
+}
 export async function GET(_req:NextRequest,{params}:{params:Promise<{kind:string}>}){
  const admin=await requireAdmin();
  if(!admin.roles.some(r=>r==="admin"||r==="editor"))return error("Sin permisos.",403);
@@ -18,22 +39,38 @@ export async function GET(_req:NextRequest,{params}:{params:Promise<{kind:string
  if(!bytes)return new NextResponse(null,{status:404,headers:{"Cache-Control":"no-store"}});
  return new NextResponse(new Uint8Array(bytes),{headers:{"Content-Type":"image/webp","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
 }
-export async function POST(req:NextRequest,{params}:{params:Promise<{kind:string}>}){
+/** PUT is preferred for replacements. POST remains supported for existing
+ * multipart clients and as a fallback if a hosting proxy blocks PUT.
+ */
+async function storeSiteImage(req:NextRequest,{params}:{params:Promise<{kind:string}>}){
  const admin=await requireAdmin();
  if(!admin.roles.some(r=>["admin","editor"].includes(r)))return error("No autorizado.",403);
  if(!validMutationOrigin(req,"/admin/personalizar"))return error("Origen no autorizado.",403);
  const {kind}=await params;
  if(!isSiteAssetKind(kind))return error("Tipo de imagen inválido.",404);
- const length=Number(req.headers.get("content-length")||0);
- if(!Number.isSafeInteger(length)||length<1||length>SITE_ASSET_MAX_BYTES+1024*1024)return error("Imagen demasiado grande (máximo 8 MB).",413);
- let image:FormDataEntryValue|null;
- try{image=(await req.formData()).get("image");}catch{return error("No se pudo leer la imagen.",400);}
- if(!(image instanceof File))return error("Selecciona una imagen.",400);
- if(image.size<100||image.size>SITE_ASSET_MAX_BYTES)return error("La imagen debe pesar menos de 8 MB.",413);
- if(!["image/jpeg","image/png","image/webp"].includes(image.type))return error("Solo se admiten JPG, PNG y WebP.",415);
+ const lengthHeader=req.headers.get("content-length");
+ if(lengthHeader!==null){
+  const length=Number(lengthHeader);
+  if(!/^\d+$/.test(lengthHeader)||!Number.isSafeInteger(length)||length>SITE_ASSET_MAX_BYTES+1024*1024)return error("Imagen demasiado grande (máximo 8 MB).",413);
+ }
+ const mime=(req.headers.get("content-type")||"").split(";")[0].trim().toLowerCase();
+ let data:Buffer;
+ if(supportedImages.includes(mime)){
+  const bytes=await readImageBytes(req,SITE_ASSET_MAX_BYTES);
+  if(!bytes)return error("No se pudo leer la imagen o supera los 8 MB.",413);
+  data=bytes;
+ }else if(mime==="multipart/form-data"){
+  let image:FormDataEntryValue|null;
+  try{image=(await req.formData()).get("image");}
+  catch{return error("El servidor no pudo interpretar el formulario de imagen.",400);}
+  if(!(image instanceof File))return error("El formulario no contiene una imagen.",400);
+  if(!supportedImages.includes(image.type))return error("Solo se admiten JPG, PNG y WebP.",415);
+  if(image.size>SITE_ASSET_MAX_BYTES)return error("La imagen debe pesar menos de 8 MB.",413);
+  data=Buffer.from(await image.arrayBuffer());
+ }else{return error("Formato de carga no admitido. Usa JPG, PNG o WebP.",415);}
+ if(data.byteLength<100)return error("El archivo es demasiado pequeño para ser una fotografía válida.",400);
  let output:Buffer;
  try{
-  const data=Buffer.from(await image.arrayBuffer());
   const pipeline=sharp(data,{limitInputPixels:40_000_000,failOn:"error"});
   const metadata=await pipeline.metadata();
   if(!["jpeg","png","webp"].includes(metadata.format||""))return error("Contenido de imagen no válido.",415);
@@ -52,12 +89,14 @@ export async function POST(req:NextRequest,{params}:{params:Promise<{kind:string
   await mkdir(dirname(target),{recursive:true,mode:0o700});
   await writeFile(temp,output,{flag:"wx",mode:0o600});
   await rename(temp,target);
-  return NextResponse.json({ok:true},{headers:{"Cache-Control":"no-store"}});
+  return NextResponse.json({ok:true},{headers:handlerHeaders});
  }catch(e){
   console.error("[site-media] upload",e instanceof Error?e.name:"unknown");
   return error("No fue posible guardar la imagen. Revisa el volumen persistente.",500);
  }finally{try{await unlink(temp);}catch{}}
 }
+export async function POST(req:NextRequest,context:{params:Promise<{kind:string}>}){return storeSiteImage(req,context);}
+export async function PUT(req:NextRequest,context:{params:Promise<{kind:string}>}){return storeSiteImage(req,context);}
 export async function DELETE(req:NextRequest,{params}:{params:Promise<{kind:string}>}){
  const admin=await requireAdmin();
  if(!admin.roles.some(r=>["admin","editor"].includes(r)))return error("No autorizado.",403);

@@ -40,7 +40,20 @@ for(const [kind,slug,route] of cases){
  assert.match(markup,/Imágenes de esta página/,"No image controls on "+slug);
  const payload=new FormData();
  payload.set("image",new Blob([data],{type:"image/png"}),kind+".png");
- const uploaded=await fetch(origin+"/api/admin/site-media/"+kind,{method:"POST",headers:privateHeaders,body:payload});
+ const raw=kind==="hero";
+ const uploaded=await fetch(origin+"/api/admin/site-media/"+kind,{
+  method:raw?"PUT":"POST",
+  headers:raw?{...privateHeaders,"Content-Type":"image/png"}:privateHeaders,
+  body:raw?data:payload
+ });
+ if(raw){
+  assert.equal(uploaded.headers.get("x-nexus-media-handler"),"v2","Binary route must be identifiable");
+  const rejected=await fetch(origin+"/api/admin/site-media/"+kind,{method:"PUT",headers:{...privateHeaders,"Content-Type":"image/png"},body:Buffer.alloc(500,0)});
+  assert.equal(rejected.status,422,"Invalid binary file must be rejected");
+  assert.equal((await rejected.json()).error,"Imagen dañada o dimensiones demasiado grandes.");
+  const blocked=await fetch(origin+"/api/admin/site-media/"+kind,{method:"PUT",headers:{"Content-Type":"image/png",Origin:"https://attacker.invalid",Cookie:cookie},body:data});
+  assert.equal(blocked.status,403,"Cross-origin binary upload must be rejected");
+ }
  assert.equal(uploaded.status,200,kind+" upload failed: "+await uploaded.text());
  const adminImage=await fetch(origin+"/api/admin/site-media/"+kind,{headers:{Cookie:cookie}});
  assert.equal(adminImage.status,200,kind+" admin preview failed");

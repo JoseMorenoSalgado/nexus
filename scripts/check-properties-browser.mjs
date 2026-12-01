@@ -134,21 +134,27 @@ export async function checkPropertiesInBrowser({app,canonical,db,adminEmail,agen
   assert.ok(largeBanner.length>1024*1024,"Test image must exceed a typical proxy limit");
   const heroInput=page.locator(".site-image-manager input[type=file]").first();
   const heroRoute="**/api/admin/site-media/hero";
+  // Emulate a hosting proxy that rejects PUT before Nexus; client retries
+  // binary POST, not multipart, which succeeds on the same domain.
+  let blockedPut=0;
   await page.route(heroRoute,async route=>{
-   if(route.request().method()==="POST")return route.fulfill({status:413,contentType:"text/html",body:"<html><body>Request too large</body></html>"});
+   if(route.request().method()==="PUT"){
+    blockedPut++;
+    return route.fulfill({status:400,contentType:"text/html",body:"<html><body>Bad Request</body></html>"});
+   }
    return route.continue();
   });
-  await heroInput.setInputFiles({name:"banner-large.png",mimeType:"image/png",buffer:largeBanner});
-  await page.getByRole("alert").getByText(/HTTP 413/).waitFor();
-  await page.unroute(heroRoute);
   const [bannerResponse]=await Promise.all([
    page.waitForResponse(response=>response.request().method()==="POST"&&
     new URL(response.url()).pathname==="/api/admin/site-media/hero"),
    heroInput.setInputFiles({name:"banner-large.png",mimeType:"image/png",buffer:largeBanner})
   ]);
+  assert.ok(blockedPut>0,"Proxy rejection simulation must exercise PUT fallback");
   assert.equal(bannerResponse.status(),200,await bannerResponse.text());
+  assert.match(bannerResponse.request().headers()["content-type"],/^image\/(webp|png|jpeg)$/);
   assert.ok((bannerResponse.request().postDataBuffer()?.length||0)<1024*1024,"Optimized image should fit a 1 MiB proxy limit");
   await page.getByText("Imagen actualizada correctamente.").waitFor();
+  await page.unroute(heroRoute);
   page.once("dialog",dialog=>dialog.accept());
   await page.getByRole("button",{name:"Restablecer"}).first().click();
   await page.getByText("Imagen predeterminada restaurada.").waitFor();
