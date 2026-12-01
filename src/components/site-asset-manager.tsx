@@ -18,11 +18,23 @@ export function SiteAssetManager({kind,exists,canEdit}:{kind:Kind;exists:boolean
   setBusy(true);
   try{
    const prepared=await prepareSiteImage(file,kind);
-   const form=new FormData();form.append("image",prepared);
-   const r=await fetch(url,{method:"POST",body:form,credentials:"same-origin",cache:"no-store"});
-   try{await readAdminJson(r,"No se pudo cargar la imagen.");}
+   // Binary uploads avoid multipart parsing and some intermediary form-body filters.
+   // If the hosting proxy rejects PUT before the Nexus handler sees it, retry POST
+   // with the same binary content; neither attempt alters the visitor's own file.
+   const send=(method:"PUT"|"POST")=>fetch(url,{
+    method,body:prepared,headers:{"Content-Type":prepared.type},
+    credentials:"same-origin",cache:"no-store"
+   });
+   let response=await send("PUT");
+   const handled=response.headers.get("x-nexus-media-handler")==="v2";
+   if(!handled&&[400,405,501].includes(response.status)){
+    response=await send("POST");
+   }
+   try{await readAdminJson(response,"No se pudo cargar la imagen.");}
    catch(cause){
-    if(r.status===413)throw new Error("El servidor rechazó el tamaño del archivo (HTTP 413). La fotografía se optimizó antes de subirla; solicita a soporte revisar el límite de carga en Enhance.");
+    if(response.status===413)throw new Error("El servidor rechazó el tamaño del archivo (HTTP 413), incluso después de optimizarlo. Revisa el límite de carga de Enhance.");
+    if(response.status===400&&response.headers.get("x-nexus-media-handler")!=="v2"&&!/(?:\\/json|\\+json)(?:;|$)/i.test(response.headers.get("content-type")||""))
+     throw new Error("El servidor o su protección de solicitudes rechazó la carga (HTTP 400) antes de responder como Nexus. Solicita revisar el registro de Enhance para /api/admin/site-media/"+kind+".");
     throw cause;
    }
    setNotice("Imagen actualizada correctamente.");router.refresh();
