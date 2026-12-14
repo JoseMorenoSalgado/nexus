@@ -3,12 +3,14 @@ import {useRef,useState} from "react";
 import {useRouter} from "next/navigation";
 import {ImagePlus,Trash2,ImageIcon} from "lucide-react";
 import {readAdminJson} from "@/lib/admin-json-response";
+import {readBase64} from "@/lib/property-upload-client";
 import {prepareSiteImage} from "@/lib/site-image-upload-client";
 type Kind="hero"|"logo"|"about-photo"|"hero-propiedades"|"hero-nosotros"|"hero-servicios"|"hero-contacto"|"hero-asesoria-empresarial";
 export function SiteAssetManager({kind,exists,canEdit}:{kind:Kind;exists:boolean;canEdit:boolean}){
  const router=useRouter(),ref=useRef<HTMLInputElement>(null);
  const [busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[error,setError]=useState("");
  const url="/api/admin/site-media/"+kind;
+ const [revision,setRevision]=useState(0);
  async function upload(file?:File){
   if(!file||busy)return;
   setError("");setNotice("");
@@ -18,25 +20,19 @@ export function SiteAssetManager({kind,exists,canEdit}:{kind:Kind;exists:boolean
   setBusy(true);
   try{
    const prepared=await prepareSiteImage(file,kind);
-   // Binary uploads avoid multipart parsing and some intermediary form-body filters.
-   // If the hosting proxy rejects PUT before the Nexus handler sees it, retry POST
-   // with the same binary content; neither attempt alters the visitor's own file.
-   const send=(method:"PUT"|"POST")=>fetch(url,{
-    method,body:prepared,headers:{"Content-Type":prepared.type},
-    credentials:"same-origin",cache:"no-store"
+   // Match the property uploader. Send one bounded POST and never retry a denial.
+   const response=await fetch(url,{
+    method:"POST",body:JSON.stringify({image:await readBase64(prepared)}),
+    headers:{"Content-Type":"application/json"},credentials:"same-origin",cache:"no-store"
    });
-   let response=await send("PUT");
-   const handled=response.headers.get("x-nexus-media-handler")==="v2";
-   if(!handled&&[400,405,501].includes(response.status)){
-    response=await send("POST");
+   const identified=response.headers.has("x-nexus-media-handler")||
+    /(?:\/json|\+json)(?:;|$)/i.test(response.headers.get("content-type")||"");
+   if(!identified&&!response.redirected&&[400,403,413].includes(response.status)){
+    throw new Error("El servidor rechazó la imagen (HTTP "+response.status+"). Comparte con soporte la hora del intento y esta ruta: "+url+".");
    }
-   try{await readAdminJson(response,"No se pudo cargar la imagen.");}
-   catch(cause){
-    if(response.status===413)throw new Error("El servidor rechazó el tamaño del archivo (HTTP 413), incluso después de optimizarlo. Revisa el límite de carga de Enhance.");
-    if(response.status===400&&response.headers.get("x-nexus-media-handler")!=="v2"&&!/(?:\/json|\+json)(?:;|$)/i.test(response.headers.get("content-type")||""))
-     throw new Error("El servidor o su protección de solicitudes rechazó la carga (HTTP 400) antes de responder como Nexus. Solicita revisar el registro de Enhance para /api/admin/site-media/"+kind+".");
-    throw cause;
-   }
+   const result=await readAdminJson<{ok?:boolean}>(response,"No se pudo cargar la imagen.");
+   if(result.ok!==true)throw new Error("No se confirmó la carga de la imagen. Recarga la página para comprobarla.");
+   setRevision(value=>value+1);
    setNotice("Imagen actualizada correctamente.");router.refresh();
   }catch(e){setError(e instanceof Error?e.message:"Fallo de conexión.");}
   finally{setBusy(false);if(ref.current)ref.current.value="";}
@@ -53,7 +49,7 @@ export function SiteAssetManager({kind,exists,canEdit}:{kind:Kind;exists:boolean
  }
  return <div className="site-image-manager">
   <div className={"site-image-preview "+(kind==="logo"?"site-preview-logo":"site-preview-hero")}>
-   {exists?<img src={"/api/admin/site-media/"+kind} alt={kind==="logo"?"Logo corporativo":kind==="about-photo"?"Imagen de Nosotros":"Banner de la página"}/>:kind==="logo"?<span className="site-empty-logo"><ImageIcon size={22} aria-hidden="true"/> Agrega el logotipo de tu organización</span>:<span>Se conservará la imagen o el diseño predeterminado hasta que subas una fotografía.</span>}
+   {exists?<img src={revision?url+"?v="+revision:url} alt={kind==="logo"?"Logo corporativo":kind==="about-photo"?"Imagen de Nosotros":"Banner de la página"}/>:kind==="logo"?<span className="site-empty-logo"><ImageIcon size={22} aria-hidden="true"/> Agrega el logotipo de tu organización</span>:<span>Se conservará la imagen o el diseño predeterminado hasta que subas una fotografía.</span>}
   </div>
   <div className="site-image-actions">
    {canEdit&&<label className="property-upload-button"><ImagePlus size={17}/>{busy?"Procesando...":exists?"Reemplazar imagen":"Subir imagen"}

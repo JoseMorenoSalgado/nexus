@@ -3,6 +3,9 @@ import {dirname} from "node:path";
 import {mkdir,rename,unlink,writeFile} from "node:fs/promises";
 import {NextRequest,NextResponse} from "next/server";
 import sharp from "sharp";
+import {RequestPayloadError} from "@/lib/limited-json";
+import {readBase64Upload} from "@/lib/property-upload";
+import {SITE_IMAGE_PREPARED_BYTES} from "@/lib/site-image-limit";
 import {requireAdmin} from "@/lib/auth";
 import {validMutationOrigin} from "@/lib/admin-property-request";
 import {isSiteAssetKind,SITE_ASSET_MAX_BYTES,siteAssetPath,readSiteAsset} from "@/lib/site-assets";
@@ -39,9 +42,7 @@ export async function GET(_req:NextRequest,{params}:{params:Promise<{kind:string
  if(!bytes)return new NextResponse(null,{status:404,headers:{"Cache-Control":"no-store"}});
  return new NextResponse(new Uint8Array(bytes),{headers:{"Content-Type":"image/webp","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
 }
-/** PUT is preferred for replacements. POST remains supported for existing
- * multipart clients and as a fallback if a hosting proxy blocks PUT.
- */
+/** The editor uses POST JSON. Keep binary and multipart for older clients. */
 async function storeSiteImage(req:NextRequest,{params}:{params:Promise<{kind:string}>}){
  const admin=await requireAdmin();
  if(!admin.roles.some(r=>["admin","editor"].includes(r)))return error("No autorizado.",403);
@@ -55,7 +56,15 @@ async function storeSiteImage(req:NextRequest,{params}:{params:Promise<{kind:str
  }
  const mime=(req.headers.get("content-type")||"").split(";")[0].trim().toLowerCase();
  let data:Buffer;
- if(supportedImages.includes(mime)){
+ if(mime==="application/json"&&req.method==="POST"){
+  try{data=await readBase64Upload(req,SITE_IMAGE_PREPARED_BYTES);}
+  catch(cause){
+   if(cause instanceof RequestPayloadError)return error(cause.message,cause.status);
+   throw cause;
+  }
+  // Base64 padding can represent several decoded lengths at the same wire size.
+  if(data.byteLength>SITE_IMAGE_PREPARED_BYTES)return error("La imagen optimizada supera el límite permitido.",413);
+ }else if(supportedImages.includes(mime)){
   const bytes=await readImageBytes(req,SITE_ASSET_MAX_BYTES);
   if(!bytes)return error("No se pudo leer la imagen o supera los 8 MB.",413);
   data=bytes;
