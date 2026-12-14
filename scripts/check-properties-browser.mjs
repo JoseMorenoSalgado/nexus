@@ -128,37 +128,45 @@ export async function checkPropertiesInBrowser({app,canonical,db,adminEmail,agen
   await login(page,adminEmail);
   await open(page,"/admin/personalizar/paginas/home");
   await page.getByRole("heading",{name:"Editar: Página de inicio"}).waitFor();
-  // Reproduce the HTML 413 response seen by customers and verify the editor does not parse it as JSON.
+  // The editor must upload directly under a proxy rejecting PUT and multipart.
   const largePixels=randomBytes(1200*800*3);
   const largeBanner=await sharp(largePixels,{raw:{width:1200,height:800,channels:3}}).png().toBuffer();
-  assert.ok(largeBanner.length>1024*1024,"Test image must exceed a typical proxy limit");
-  const heroInput=page.locator(".site-image-manager input[type=file]").first();
-  const heroRoute="**/api/admin/site-media/hero";
-  // Emulate a hosting proxy that rejects PUT before Nexus; client retries
-  // binary POST, not multipart, which succeeds on the same domain.
-  let blockedPut=0;
-  await page.route(heroRoute,async route=>{
-   if(route.request().method()==="PUT"){
-    blockedPut++;
-    return route.fulfill({status:400,contentType:"text/html",body:"<html><body>Bad Request</body></html>"});
-   }
-   return route.continue();
-  });
-  const [bannerResponse]=await Promise.all([
-   page.waitForResponse(response=>response.request().method()==="POST"&&
-    new URL(response.url()).pathname==="/api/admin/site-media/hero"),
-   heroInput.setInputFiles({name:"banner-large.png",mimeType:"image/png",buffer:largeBanner})
-  ]);
-  assert.ok(blockedPut>0,"Proxy rejection simulation must exercise PUT fallback");
-  assert.equal(bannerResponse.status(),200,await bannerResponse.text());
-  assert.match(bannerResponse.request().headers()["content-type"],/^image\/(webp|png|jpeg)$/);
-  assert.ok((bannerResponse.request().postDataBuffer()?.length||0)<1024*1024,"Optimized image should fit a 1 MiB proxy limit");
-  await page.getByText("Imagen actualizada correctamente.").waitFor();
-  await page.unroute(heroRoute);
+  assert.ok(largeBanner.length>1024*1024);
+  const smallLogo=await sharp({create:{width:120,height:120,channels:4,background:"#99002280"}}).png().toBuffer();
+  await open(page,"/admin/personalizar/identidad");
+  await page.waitForLoadState("networkidle");
+  for(const [kind,index,buffer] of [["hero",0,largeBanner],["logo",1,smallLogo]]){
+   const manager=page.locator(".site-image-manager").nth(index);
+   const path="/api/admin/site-media/"+kind;
+   const pattern="**"+path;
+   const attempts=[];
+   await page.route(pattern,route=>{
+    const req=route.request();
+    if(req.method()==="GET")return route.continue();
+    attempts.push(req.method());
+    if(req.method()!=="POST"||req.headers()["content-type"]!=="application/json"){
+     return route.fulfill({status:403,contentType:"text/html",body:"<h1>Forbidden</h1>"});
+    }
+    return route.continue();
+   });
+   const [sent]=await Promise.all([
+    page.waitForResponse(r=>r.request().method()!=="GET"&&new URL(r.url()).pathname===path),
+    manager.locator("input[type=file]").setInputFiles({name:kind+".png",mimeType:"image/png",buffer})
+   ]);
+   assert.equal(sent.status(),200,await sent.text());
+   assert.ok(sent.request().postDataBuffer().length<1024*1024);
+   await manager.getByText("Imagen actualizada correctamente.").waitFor();
+   await manager.locator("img").evaluate(img=>img.decode());
+   assert.deepEqual(attempts,["POST"]);
+   await page.unroute(pattern);
+  }
+  await page.reload({waitUntil:"networkidle"});
+  for(const preview of await page.locator(".site-image-manager img").all())await preview.evaluate(img=>img.decode());
+  assert.equal(await page.locator(".site-image-manager img").count(),2);
   page.once("dialog",dialog=>dialog.accept());
   await page.getByRole("button",{name:"Restablecer"}).first().click();
   await page.getByText("Imagen predeterminada restaurada.").waitFor();
-  console.log("PASS Chromium: HTML 413 message, compressed banner upload and image reset");
+  console.log("PASS Chromium: banner and logo via one bounded JSON POST each, reload and banner reset");
   await open(page,"/admin/clientes-agentes");
   const passwordToggle=page.getByRole("button",{name:"Mostrar contraseñas"});
   await page.waitForLoadState("networkidle");

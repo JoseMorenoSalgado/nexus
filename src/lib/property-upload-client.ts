@@ -3,7 +3,7 @@
 import {readAdminJson} from "@/lib/admin-json-response";
 import {PROPERTY_UPLOAD_CHUNK_BYTES} from "@/lib/property-upload-limits";
 
-function readBase64(part:Blob):Promise<string>{
+export function readBase64(part:Blob):Promise<string>{
  return new Promise((resolve,reject)=>{
   const reader=new FileReader();
   const fail=()=>reject(new Error("No se pudo leer el archivo."));

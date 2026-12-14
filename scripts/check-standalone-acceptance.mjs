@@ -327,6 +327,25 @@ try {
  await request("/api/site-media/logo");
  const photoUpload=edit+"/photos";
  const jsonPhoto={image:image.toString("base64")};
+ for(const kind of ["hero","logo"]){
+  const path="/api/admin/site-media/"+kind;
+  const sent=await request(path,{method:"POST",cookie:admin,json:jsonPhoto});
+  assert.equal((await sent.json()).ok,true);
+  const stored=Buffer.from(await (await request("/api/site-media/"+kind)).arrayBuffer());
+  assert.equal((await sharp(stored).metadata()).format,"webp");
+  for(const options of [
+   {cookie:agentSession,json:jsonPhoto,status:403},
+   {origin:"https://untrusted.example",json:jsonPhoto,status:403},
+   {json:{image:"***="},status:400},
+   {json:{image:Buffer.alloc(500).toString("base64")},status:422},
+   {json:{image:Buffer.alloc(700*1024+1).toString("base64")},status:413}
+  ]){
+   const denied=await request(path,{method:"POST",cookie:admin,...options});
+   assert.ok(denied.headers.has("x-nexus-media-handler"));
+  }
+  assert.deepEqual(Buffer.from(await (await request(path,{cookie:admin})).arrayBuffer()),stored);
+ }
+ await request("/api/admin/site-media/hero",{method:"DELETE",cookie:admin});
  await request(photoUpload,{method:"POST",cookie:admin,origin:"https://untrusted.example",json:jsonPhoto,status:403});
  await request(photoUpload,{method:"POST",cookie:agentSession,json:jsonPhoto,status:404});
  await request(photoUpload,{method:"POST",cookie:admin,json:{image:"***="},status:400});

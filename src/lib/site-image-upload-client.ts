@@ -4,7 +4,7 @@
  * The server still validates the final image and creates a high-quality WebP.
  * Nothing is sent to external image conversion services.
  */
-const MAX_REQUEST_IMAGE_BYTES=700*1024;
+import {SITE_IMAGE_PREPARED_BYTES as MAX_REQUEST_IMAGE_BYTES} from "@/lib/site-image-limit";
 const MAX_STEPS=14;
 type Kind="hero"|"logo"|"about-photo"|"hero-propiedades"|"hero-nosotros"|"hero-servicios"|"hero-contacto"|"hero-asesoria-empresarial";
 function canvasBlob(canvas:HTMLCanvasElement,quality:number):Promise<Blob>{
